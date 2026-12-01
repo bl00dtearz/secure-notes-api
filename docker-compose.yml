@@ -1,0 +1,44 @@
+# Локальный запуск: docker compose up --build
+# Пароли берутся из файла .env (пример в .env.example). Синтаксис ${VAR:?текст}
+# останавливает запуск, если переменная не задана: БД не поднимется с пустым паролем.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: notes
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?задай в .env}
+      # Нужны только скрипту первичной настройки db/init/01-init.sh
+      NOTES_OWNER_PASSWORD: ${NOTES_OWNER_PASSWORD:?задай в .env}
+      NOTES_APP_PASSWORD: ${NOTES_APP_PASSWORD:?задай в .env}
+      MIGRATIONS_DIR: /migrations
+    volumes:
+      # :ro — контейнер не может изменить наши скрипты и миграции
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - ./db/migrations:/migrations:ro
+      - pgdata:/var/lib/postgresql/data
+    # Порт БД НЕ публикуем наружу: к Postgres можно подключиться только из сети compose.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d notes"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      DB_HOST: db
+      DB_NAME: notes
+      # Приложение знает только пароль ограниченной роли notes_app
+      DB_USER: notes_app
+      DB_PASSWORD: ${NOTES_APP_PASSWORD:?задай в .env}
+    # 127.0.0.1: API доступно только с этого компьютера, а не всей локальной сети
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
