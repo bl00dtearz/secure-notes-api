@@ -60,7 +60,8 @@ expect_code "client GET /docs -> 403 (схема API не раскрываетс
 expect_code "client PATCH /notes/1 -> 403 (метод не разрешён)" 403 client client -X PATCH "$API/notes/1"
 
 # Ответ на /admin должен прийти от прокси (тело "Access denied"), а не от FastAPI ({"detail": ...}).
-body=$(kubectl -n client exec client -- curl -s --max-time 5 "$API/admin")
+# tr убирает \r\n в конце тела ответа Envoy.
+body=$(kubectl -n client exec client -- curl -s --max-time 5 "$API/admin" | tr -d '\r\n')
 if [ "$body" = "Access denied" ]; then
     report PASS "403 на /admin выдан прокси Cilium" "тело: $body"
 else
