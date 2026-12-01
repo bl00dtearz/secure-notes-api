@@ -4,6 +4,7 @@ import json
 import logging
 
 from app.logging_setup import JsonFormatter
+from tests.fixtures.fake_partner_config import PARTNER_API_KEY
 
 
 def make_record(msg: str, **extra) -> logging.LogRecord:
@@ -30,6 +31,12 @@ def test_secrets_are_not_logged():
     assert "hunter2" not in line
     assert "eyJhbGciOi" not in line
     assert "Bearer" not in line
+
+
+def test_api_key_is_not_logged():
+    # Ключ стороннего сервиса, переданный в extra, в лог не попадает.
+    line = JsonFormatter().format(make_record("partner_call", api_key=PARTNER_API_KEY))
+    assert PARTNER_API_KEY not in line
 
 
 def test_newline_cannot_forge_second_log_line():
