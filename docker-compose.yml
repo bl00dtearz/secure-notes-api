@@ -33,6 +33,7 @@ services:
       # Приложение знает только пароль ограниченной роли notes_app
       DB_USER: notes_app
       DB_PASSWORD: ${NOTES_APP_PASSWORD:?задай в .env}
+      JWT_SECRET: ${JWT_SECRET:?задай в .env}
     # 127.0.0.1: API доступно только с этого компьютера, а не всей локальной сети
     ports:
       - "127.0.0.1:8000:8000"
