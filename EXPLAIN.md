@@ -136,3 +136,51 @@ docker compose exec db psql -U notes_owner -d notes \
 | `no-new-privileges` | Повышение прав через setuid-бинарники | CIS Docker 5.25; MITRE ATT&CK T1548 Abuse Elevation Control Mechanism |
 | Сравнение образов в каждом PR | Незаметное ухудшение образа (новая база, лишние пакеты) | OWASP CI/CD Top 10: CICD-SEC-3 |
 | `BASE_REF` через `env`, а не `${{ }}` в скрипте | Script injection в GitHub Actions через имя ветки | GitHub Security Hardening Guide |
+
+---
+
+## Шаг 4. DevSecOps-пайплайн: gitleaks, semgrep, trivy, релиз в GHCR с SBOM, защита веток
+
+### Что сделано
+
+- **[ci.yml](.github/workflows/ci.yml)** — четыре независимых job на каждый PR:
+  `test` (ruff + pytest с Postgres), `gitleaks` (секреты во всей истории git),
+  `semgrep` (SAST: `p/python`, `p/owasp-top-ten`), `trivy-fs` (CVE в зависимостях и ошибки в Dockerfile).
+- **[image.yml](.github/workflows/image.yml)** — к сравнению образов из шага 3 добавлен security gate:
+  job падает при CRITICAL/HIGH, у которых есть исправление.
+- **[release.yml](.github/workflows/release.yml)** — по тегу `v*`: сборка → trivy gate → push в GHCR
+  (временным `GITHUB_TOKEN`, `--password-stdin`) → SBOM в формате CycloneDX как artifact.
+- **Supply chain пайплайна:** actions закреплены по SHA коммита; сканеры — Docker-образы фиксированных версий;
+  `permissions: contents: read`, а `packages: write` есть только у release.
+- **[scripts/trivy-annotate.sh](scripts/trivy-annotate.sh)** и jq-фильтры в gitleaks/semgrep: каждая находка
+  становится аннотацией `::error` прямо в PR.
+- **Секреты:** тестовая фикстура со случайным ключом, на которую срабатывает gitleaks. Находка разобрана
+  как false positive и исключена точечно по fingerprint в [.gitleaksignore](.gitleaksignore). Разбор — в README, раздел «Секреты».
+- **Rulesets как код** ([.github/rulesets/](.github/rulesets/)): `main` — только через PR с пятью зелёными
+  проверками, без force push и удаления; теги `v*` создаёт только администратор, перевесить и удалить их нельзя.
+
+#### Первый прогон: что нашли сканеры
+
+| Проверка | Находка | Решение |
+|---|---|---|
+| gitleaks | `generic-api-key` в `tests/fixtures/fake_partner_config.py:9` | False positive (случайная строка для теста). Исключён один fingerprint в `.gitleaksignore` |
+| image (trivy) | CVE-2026-124851 (HIGH) в `libzstd1 1.5.7+dfsg-1`, исправлено в `+deb13u1` | Базовый `python:3.14-slim` ещё не пересобран с патчем. В Dockerfile добавлен `apt-get upgrade` — security-обновления Debian ставятся при каждой сборке |
+| semgrep | нет находок | — |
+| trivy-fs | нет CRITICAL/HIGH с исправлением в зависимостях и Dockerfile | — |
+
+### Какие угрозы закрывает
+
+| Мера | Угроза | Ссылка |
+|---|---|---|
+| gitleaks по всей истории | Секрет в коммите: даже удалённый, остаётся в истории и форках | CWE-798; OWASP A07:2021; MITRE ATT&CK T1552.001 Credentials In Files |
+| Точечное исключение по fingerprint | Широкий allowlist прячет настоящие утечки | — |
+| semgrep (SAST) | Уязвимые паттерны в коде (инъекции, слабая криптография, небезопасная десериализация) до мержа | OWASP A03:2021 Injection, A02:2021 |
+| trivy fs + image | Известные CVE в зависимостях и образе | OWASP A06:2021 Vulnerable and Outdated Components |
+| trivy misconfig | Опасные настройки Dockerfile (root, `ADD` из URL, секреты в `ENV`) | OWASP A05:2021 Security Misconfiguration; CIS Docker 4.x |
+| `apt-get upgrade` при сборке | Известные исправленные CVE в базовом образе | CIS Docker 4.7 |
+| Actions по SHA | Подмена action через перевешенный тег (как в инциденте tj-actions/changed-files, 2025) | OWASP CI/CD Top 10 CICD-SEC-3 Dependency Chain Abuse; MITRE ATT&CK T1195.002 |
+| Минимальные `permissions` | Скомпрометированный step получает токен с правом записи | CICD-SEC-5 Insufficient PBAC |
+| `GITHUB_TOKEN` вместо личного токена | Долгоживущий токен с широкими правами в секретах репозитория | CICD-SEC-6 Insufficient Credential Hygiene |
+| SBOM (CycloneDX) | При новой CVE нельзя быстро понять, затронут ли релиз | NIST SSDF PS.3; Executive Order 14028 |
+| Ruleset `main` | Мерж в обход проверок, force push, переписывание истории | CICD-SEC-1 Insufficient Flow Control Mechanisms |
+| Ruleset тегов `v*` | Перевешивание релизного тега на другой коммит | CICD-SEC-1; MITRE ATT&CK T1195 |
