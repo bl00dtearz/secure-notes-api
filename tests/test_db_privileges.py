@@ -1,10 +1,12 @@
-"""Тесты прав роли notes_app: приложение может работать с данными, но не может менять структуру БД.
+"""Тесты прав роли notes_app: приложение может работать с данными, но не может менять структуру БД
+и не может выдать кому-то роль admin.
 
 Нужен настоящий Postgres, поэтому без переменной DB_HOST тесты пропускаются (локально без Docker),
 а в CI выполняются против Postgres, поднятого в GitHub Actions.
 """
 
 import os
+import uuid
 
 import psycopg
 import pytest
@@ -31,7 +33,15 @@ def test_app_connects_as_notes_app():
 
 def test_app_can_read_and_write_data():
     with get_connection() as conn:
-        conn.execute("INSERT INTO app.notes (title) VALUES (%s)", ("privileges test",))
+        user = conn.execute(
+            "INSERT INTO app.users (username, password_hash) VALUES (%s, %s) RETURNING id",
+            (f"p_{uuid.uuid4().hex[:12]}", "not-a-real-hash"),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO app.notes (title, owner_id) VALUES (%s, %s)",
+            ("privileges test", user["id"]),
+        )
+        conn.execute("UPDATE app.notes SET title = %s WHERE owner_id = %s", ("ok", user["id"]))
         row = conn.execute("SELECT count(*) AS n FROM app.notes").fetchone()
     assert row["n"] >= 1
 
@@ -41,14 +51,20 @@ def test_app_can_read_and_write_data():
 @pytest.mark.parametrize(
     "sql",
     [
+        # Структура БД
         "DROP TABLE app.notes",  # удалить таблицу может только владелец
         "TRUNCATE app.notes",  # быстрое удаление всех данных: права не выданы
         "ALTER TABLE app.notes ADD COLUMN evil text",  # менять структуру нельзя
         "CREATE TABLE app.evil (id int)",  # создавать объекты в схеме app нельзя
         "CREATE TABLE public.evil (id int)",  # и в схеме public тоже
-        "CREATE ROLE evil LOGIN",  # создавать пользователей нельзя
+        "CREATE ROLE evil LOGIN",  # создавать пользователей БД нельзя
+        # Повышение привилегий в приложении (права на уровне колонок, миграция 002)
+        "UPDATE app.users SET role = 'admin'",  # повысить себе роль
+        "INSERT INTO app.users (username, password_hash, role) VALUES ('x1', 'h', 'admin')",
+        "DELETE FROM app.users",  # удалять пользователей приложению не нужно
+        "UPDATE app.notes SET owner_id = 1",  # передать заметку другому пользователю
     ],
 )
-def test_app_cannot_change_schema(sql):
+def test_app_cannot_do_privileged_things(sql):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         run_as_app(sql)

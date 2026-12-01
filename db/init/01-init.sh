@@ -48,12 +48,18 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA app AUTHORIZATION notes_owner;
 SQL
 
-# --- Часть 2: миграция под notes_owner ---
+# --- Часть 2: миграции под notes_owner ---
 # Таблицы создаёт владелец схемы, а не суперпользователь: так они принадлежат notes_owner,
 # и права на них выдаются явно внутри миграции.
-PGPASSWORD="$NOTES_OWNER_PASSWORD" psql -v ON_ERROR_STOP=1 \
-    --username notes_owner \
-    --dbname "$POSTGRES_DB" \
-    -f "$MIGRATIONS_DIR/001_init.sql"
+# Файлы применяются по порядку имён: 001_..., 002_... (bash сортирует результат *.sql).
+# Учёта «какие миграции уже применены» нет: скрипт выполняется только на пустой БД.
+# В реальном проекте для этого берут Alembic / Flyway.
+for migration in "$MIGRATIONS_DIR"/*.sql; do
+    PGPASSWORD="$NOTES_OWNER_PASSWORD" psql -v ON_ERROR_STOP=1 \
+        --username notes_owner \
+        --dbname "$POSTGRES_DB" \
+        -f "$migration"
+    echo "init: применена миграция $(basename "$migration")"
+done
 
-echo "init: роли notes_owner/notes_app созданы, миграция 001 применена"
+echo "init: роли notes_owner/notes_app созданы, все миграции применены"
