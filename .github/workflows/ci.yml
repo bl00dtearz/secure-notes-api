@@ -29,6 +29,7 @@ jobs:
       DB_NAME: notes
       DB_USER: notes_app
       DB_PASSWORD: ci-app
+      JWT_SECRET: ci-only-jwt-secret-not-a-real-one-0123456789
 
     # Postgres как сервисный контейнер рядом с job
     services:
@@ -47,9 +48,11 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      # Новые мажорные версии работают на Node.js 24 (Node 20 в Actions устарел).
+      # В шаге 4 закрепим actions по SHA-коммиту вместо тега (защита от подмены тега).
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
 
