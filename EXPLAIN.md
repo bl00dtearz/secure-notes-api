@@ -90,3 +90,49 @@ docker compose exec db psql -U notes_owner -d notes \
 | Права БД на колонки | Повышение привилегий через инъекцию или баг в коде | Defense in depth; MITRE ATT&CK T1078 Valid Accounts |
 | Cookie `HttpOnly`/`Secure`/`SameSite` | Кража сессии через XSS, перехват, CSRF | OWASP A01:2021 (CSRF), CWE-1004, CWE-614, CWE-352 |
 | `login_failed` в логе с IP | Брутфорс без следов | OWASP A09:2021; MITRE ATT&CK T1110 Brute Force |
+
+---
+
+## Шаг 3. Docker-образ: multi-stage, slim, non-root
+
+### Что сделано
+
+- **Multi-stage [Dockerfile](Dockerfile).** В стадии `builder` pip ставит зависимости в `/install`.
+  В финальный образ копируются только установленные пакеты, без кэша и инструментов сборки.
+- **База `python:3.14-slim`** вместо полного `python:3.14`: в slim-образе нет компиляторов,
+  `git`, `curl`, документации и сотен библиотек, которые приложению не нужны.
+- **pip удалён из финального образа.** Атакующий с выполнением кода не сможет доустановить инструменты.
+- **Пользователь `app`, UID 10001**: системный, без shell (`/usr/sbin/nologin`) и домашней папки.
+  `USER 10001:10001` задан числом, чтобы Kubernetes мог проверить `runAsNonRoot`.
+- **Код принадлежит root**, и пользователю `app` он доступен только на чтение.
+- **[.dockerignore](.dockerignore)**: `.env`, `.git`, тесты и кэш не попадают в контекст сборки.
+- **Ограничения контейнера в [docker-compose.yml](docker-compose.yml)**: `read_only: true`, `tmpfs: /tmp`,
+  `cap_drop: [ALL]`, `security_opt: no-new-privileges`.
+- **Workflow [image](.github/workflows/image.yml)** на каждый PR собирает образ из PR и из целевой ветки
+  и сравнивает их скриптом [scripts/image-report.sh](scripts/image-report.sh)
+  (размер, пользователь, уязвимости по trivy 0.76.2).
+
+#### Результат: до / после
+
+| Образ | Размер | Пользователь | CRITICAL | HIGH | MEDIUM | LOW | CRITICAL+HIGH с доступным исправлением |
+|---|---|---|---|---|---|---|---|
+| До: `python:3.14`, один этап | 421 МБ | root | 3 | 200 | 794 | 1490 | 7 |
+| После: multi-stage, `python:3.14-slim` | **51 МБ** | **10001** | **0** | **54** | **80** | **84** | **1** |
+
+Размер уменьшился в 8 раз, число уязвимостей — в 10 раз. Из 54 оставшихся HIGH у 53 пока нет
+исправления от поставщика (Debian). Они закрываются обновлением базового образа по мере выхода патчей.
+Одна уязвимость с доступным исправлением закрывается в шаге 4, где CI начинает блокировать
+сборку при CRITICAL/HIGH.
+
+### Какие угрозы закрывает
+
+| Мера | Угроза | Ссылка |
+|---|---|---|
+| Non-root пользователь | При выходе из контейнера (уязвимость ядра или runtime) процесс оказывается root на хосте | CIS Docker Benchmark 4.1; MITRE ATT&CK T1611 Escape to Host |
+| slim-база, multi-stage, без pip | Лишние пакеты добавляют CVE и дают атакующему готовые инструменты (`curl`, `gcc`, `pip`) | CIS Docker 4.3; MITRE ATT&CK T1105 Ingress Tool Transfer |
+| `.dockerignore` с `.env` | Секреты в слоях образа доступны любому, кто его скачал | CWE-538; CIS Docker 4.10 |
+| Код только для чтения, `read_only` FS | Подмена кода и закрепление в контейнере | CIS Docker 5.12; MITRE ATT&CK T1505 Server Software Component |
+| `cap_drop: ALL` | Linux capabilities (`NET_RAW`, `CHOWN`, `SETUID`…) расширяют возможности атакующего | CIS Docker 5.3 |
+| `no-new-privileges` | Повышение прав через setuid-бинарники | CIS Docker 5.25; MITRE ATT&CK T1548 Abuse Elevation Control Mechanism |
+| Сравнение образов в каждом PR | Незаметное ухудшение образа (новая база, лишние пакеты) | OWASP CI/CD Top 10: CICD-SEC-3 |
+| `BASE_REF` через `env`, а не `${{ }}` в скрипте | Script injection в GitHub Actions через имя ветки | GitHub Security Hardening Guide |
