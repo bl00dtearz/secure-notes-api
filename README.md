@@ -15,6 +15,23 @@ docker compose up --build
 curl localhost:8000/health    # {"status":"ok"}
 ```
 
+## API
+
+| Метод и путь | Доступ | Что делает |
+|---|---|---|
+| `GET /health` | все | БД доступна? |
+| `POST /register` | все | регистрация (`username`, `password` ≥ 12 символов) |
+| `POST /login` | все | выдаёт JWT в теле и в cookie `access_token` |
+| `POST /logout` | все | удаляет cookie |
+| `GET/POST /notes`, `GET/PUT/DELETE /notes/{id}` | пользователь | только **свои** заметки |
+| `GET /admin` | роль `admin` | статистика |
+
+Админа назначает человек вручную (через API это нельзя специально):
+```bash
+docker compose exec db psql -U notes_owner -d notes \
+  -c "UPDATE app.users SET role = 'admin' WHERE username = 'alice';"
+```
+
 ## Тесты и линтер
 
 ```bash
