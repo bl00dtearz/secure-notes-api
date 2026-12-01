@@ -14,8 +14,16 @@ count() {
     jq --arg s "$severity" '[.Results[]?.Vulnerabilities[]? | select(.Severity == $s)] | length' "$report"
 }
 
-echo "| Образ | Размер, МБ | Пользователь | CRITICAL | HIGH | MEDIUM | LOW |"
-echo "|---|---|---|---|---|---|---|"
+# Сколько CRITICAL+HIGH уже имеют исправленную версию пакета (их можно закрыть обновлением).
+# Остальные — без патча от поставщика: на них нельзя повлиять, только принять риск или сменить базу.
+fixable() {
+    jq '[.Results[]?.Vulnerabilities[]?
+         | select(.Severity == "CRITICAL" or .Severity == "HIGH")
+         | select((.FixedVersion // "") != "")] | length' "$1"
+}
+
+echo "| Образ | Размер, МБ | Пользователь | CRITICAL | HIGH | MEDIUM | LOW | CRIT+HIGH с исправлением |"
+echo "|---|---|---|---|---|---|---|---|"
 
 for image in "$@"; do
     size_mb=$(( $(docker image inspect "$image" --format '{{.Size}}') / 1024 / 1024 ))
@@ -31,6 +39,6 @@ for image in "$@"; do
         -v trivy-cache:/root/.cache \
         "$TRIVY_IMAGE" image --quiet --scanners vuln --format json "$image" > "$report"
 
-    echo "| \`$image\` | $size_mb | $user | $(count "$report" CRITICAL) | $(count "$report" HIGH) | $(count "$report" MEDIUM) | $(count "$report" LOW) |"
+    echo "| \`$image\` | $size_mb | $user | $(count "$report" CRITICAL) | $(count "$report" HIGH) | $(count "$report" MEDIUM) | $(count "$report" LOW) | $(fixable "$report") |"
     rm -f "$report"
 done
