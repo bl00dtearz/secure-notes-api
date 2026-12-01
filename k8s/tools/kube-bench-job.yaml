@@ -30,6 +30,10 @@ spec:
         - name: kube-bench
           image: docker.io/aquasec/kube-bench:v0.17.0
           command: ["kube-bench", "run", "--targets", "master,etcd,node"]
+          # Даже инструменту аудита не нужно повышать привилегии через setuid-файлы.
+          # Все тома хоста смонтированы только на чтение.
+          securityContext:
+            allowPrivilegeEscalation: false
           volumeMounts:
             - { name: var-lib-etcd, mountPath: /var/lib/etcd, readOnly: true }
             - { name: var-lib-kubelet, mountPath: /var/lib/kubelet, readOnly: true }
