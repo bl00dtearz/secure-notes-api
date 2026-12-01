@@ -1,0 +1,67 @@
+# Базовый CI: линтер + тесты против настоящего Postgres.
+# В шаге 4 сюда добавятся сканеры безопасности (gitleaks, semgrep, trivy).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Минимальные права токена GITHUB_TOKEN: только чтение кода.
+# Если какой-то шаг (или скомпрометированный action) попробует что-то записать в репозиторий, ему откажут.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Тестовые пароли: живут только во временной машине CI, это не секреты.
+      POSTGRES_USER: postgres
+      POSTGRES_DB: notes
+      PGPASSWORD: ci-superuser
+      PGHOST: localhost
+      NOTES_OWNER_PASSWORD: ci-owner
+      NOTES_APP_PASSWORD: ci-app
+      MIGRATIONS_DIR: db/migrations
+      # Приложение и тесты подключаются под ролью notes_app
+      DB_HOST: localhost
+      DB_NAME: notes
+      DB_USER: notes_app
+      DB_PASSWORD: ci-app
+
+    # Postgres как сервисный контейнер рядом с job
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: notes
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-superuser
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Ruff (lint + security rules)
+        run: ruff check .
+
+      # Тот же скрипт, что выполняется в docker compose: роли, права, миграция
+      - name: Init database (roles + migration)
+        run: bash db/init/01-init.sh
+
+      - name: Pytest
+        run: pytest -v
