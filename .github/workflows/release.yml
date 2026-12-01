@@ -1,0 +1,60 @@
+# Релиз по тегу v* (например, v1.0.0): сборка, проверка, публикация в GHCR, SBOM.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Только то, что нужно: читать код и публиковать пакет (образ) в GitHub Container Registry.
+permissions:
+  contents: read
+  packages: write
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.76.2
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Имя образа: ghcr.io/<владелец>/<репозиторий>:<тег>. Значения берём из переменных
+      # окружения GitHub (GITHUB_REPOSITORY, GITHUB_REF_NAME), а не через ${{ }} в скрипте.
+      - name: Build image
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          docker build -t "ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}" .
+
+      # Тот же порог, что и в PR: уязвимый образ не публикуется.
+      - name: Security gate (CRITICAL/HIGH with a fix)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache \
+            "$TRIVY_IMAGE" image --quiet --scanners vuln \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            --format json "$IMAGE" > trivy-image.json || status=$?
+          bash scripts/trivy-annotate.sh trivy-image.json
+          exit "${status:-0}"
+
+      # SBOM (Software Bill of Materials) — список всех пакетов в образе в формате CycloneDX.
+      # Когда выйдет новая CVE, по SBOM можно быстро понять, затронут ли этот релиз.
+      - name: Generate SBOM (CycloneDX)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache \
+            "$TRIVY_IMAGE" image --quiet --format cyclonedx "$IMAGE" > sbom.cdx.json
+
+      # Вход в GHCR временным GITHUB_TOKEN (живёт только во время job), без личных токенов.
+      # --password-stdin: токен не попадает в список процессов и историю команд.
+      - name: Push to GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker logout ghcr.io
+
+      - name: Upload SBOM as artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sbom-${{ github.ref_name }}
+          path: sbom.cdx.json
