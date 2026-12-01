@@ -40,6 +40,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Ограничения контейнера: даже при RCE в приложении у атакующего мало возможностей.
+    # read_only — файловая система только для чтения: нельзя записать бэкдор или подменить код;
+    read_only: true
+    # /tmp в памяти — единственное место для временных файлов (некоторые библиотеки его ждут);
+    tmpfs:
+      - /tmp
+    # cap_drop ALL — у процесса нет Linux capabilities (сеть на низком уровне, chown, mount и т.д.);
+    cap_drop:
+      - ALL
+    # no-new-privileges — процесс не может получить больше прав через setuid-файлы (su, sudo).
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   pgdata:
