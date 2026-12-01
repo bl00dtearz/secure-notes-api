@@ -31,7 +31,9 @@
           { "context": "gitleaks" },
           { "context": "semgrep" },
           { "context": "trivy-fs" },
-          { "context": "image" }
+          { "context": "image" },
+          { "context": "trivy-k8s" },
+          { "context": "k8s" }
         ]
       }
     }

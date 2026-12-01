@@ -1,0 +1,66 @@
+# Поды для проверки сетевых политик:
+#   client/client     — «легитимный клиент» (метка role=notes-client): ему разрешён доступ по L7-правилу;
+#   intruder/intruder — «чужой под» в другом namespace без метки: его трафик к API отбрасывается.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: client
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: intruder
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: client
+  labels:
+    role: notes-client
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: curlimages/curl:8.23.0
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits: { cpu: 100m, memory: 32Mi }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: intruder
+  namespace: intruder
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10003
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: curlimages/curl:8.23.0
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        limits: { cpu: 100m, memory: 32Mi }

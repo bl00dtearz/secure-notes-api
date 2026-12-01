@@ -1,0 +1,73 @@
+# Проверка Kubernetes-манифестов в настоящем кластере на каждый PR:
+# kind + Cilium → деплой (PSS restricted) → проверка сетевых политик curl-запросами → kube-bench.
+name: k8s
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Бинарник kind скачиваем по версии и сверяем SHA256 с опубликованным в релизе:
+  # подменённый файл (MITM, взлом CDN) не будет запущен.
+  KIND_VERSION: v0.33.0
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  CILIUM_VERSION: 1.20.5
+
+jobs:
+  k8s:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install kind (pinned version + checksum)
+        run: |
+          curl -fsSLo kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  kind" | sha256sum --check -
+          sudo install -m 0755 kind /usr/local/bin/kind
+          kind version; kubectl version --client; helm version
+
+      - name: Create cluster and deploy
+        run: bash scripts/k8s-up.sh
+
+      - name: Network policy checks (curl from pods)
+        run: bash scripts/k8s-demo.sh
+
+      - name: kube-bench (CIS Kubernetes Benchmark)
+        run: |
+          bash scripts/kube-bench.sh kube-bench.txt
+          {
+            echo "## kube-bench (CIS Kubernetes Benchmark), control-plane узел kind"
+            echo '```'
+            cat kube-bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "checks (PASS|FAIL|WARN|INFO)" kube-bench.txt | tail -4 \
+            | while read -r line; do echo "::notice title=kube-bench total::$line"; done
+
+      # GitHub показывает не больше 10 аннотаций одного уровня на шаг,
+      # поэтому список FAIL выводится двумя шагами.
+      - name: kube-bench FAIL list (1-10)
+        run: grep '^\[FAIL\]' kube-bench.txt | sed -n '1,10p' | while read -r l; do echo "::warning title=kube-bench::$l"; done
+
+      - name: kube-bench FAIL list (11-20)
+        run: grep '^\[FAIL\]' kube-bench.txt | sed -n '11,20p' | while read -r l; do echo "::warning title=kube-bench::$l"; done
+
+      - name: Upload kube-bench report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: kube-bench-report
+          path: kube-bench.txt
+
+      # При падении — состояние кластера для разбора (поды, события, логи).
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n notes describe pods || true
+          kubectl -n notes get events --sort-by=.lastTimestamp || true
+          kubectl -n notes logs deploy/postgres --tail=50 || true
+          kubectl -n notes logs deploy/notes-api --tail=50 || true
+          kubectl -n notes get ciliumnetworkpolicies || true

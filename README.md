@@ -5,6 +5,7 @@ DevSecOps-проект: API заметок (FastAPI + Postgres), на котор
 Kubernetes-политик и управления секретами.
 
 - [EXPLAIN.md](EXPLAIN.md) — разбор каждого шага: что сделано и какие угрозы это закрывает.
+- [docs/kube-bench.md](docs/kube-bench.md) — результаты CIS Kubernetes Benchmark и их разбор.
 
 ## Как запустить
 
@@ -13,6 +14,17 @@ cp .env.example .env          # и заменить change-me-* на случа�
 docker compose up --build
 curl localhost:8000/health    # {"status":"ok"}
 ```
+
+### В Kubernetes (kind + Cilium)
+
+Нужны docker, kind, kubectl, helm:
+```bash
+bash scripts/k8s-up.sh       # кластер, Cilium, приложение, сетевые политики
+bash scripts/k8s-demo.sh     # проверка политик curl-запросами из подов
+bash scripts/kube-bench.sh   # CIS Kubernetes Benchmark
+kind delete cluster --name notes
+```
+То же самое выполняет workflow [k8s](.github/workflows/k8s.yml) на каждый PR.
 
 ## API
 

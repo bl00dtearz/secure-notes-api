@@ -1,0 +1,102 @@
+# Сетевые политики Cilium для namespace notes.
+# Модель: всё запрещено (default-deny), разрешено только перечисленное ниже.
+
+# --- 1. Default deny ---
+# Пустое правило `- {}` включает для всех подов namespace режим «запрещено всё,
+# что не разрешено явно» — и на вход (ingress), и на выход (egress).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: default-deny
+  namespace: notes
+spec:
+  endpointSelector: {}
+  ingress:
+    - {}
+  egress:
+    - {}
+---
+# --- 2. API: DNS и доступ к Postgres ---
+# Приложению нужен DNS (чтобы найти сервис "postgres") и порт 5432 Postgres. Больше никуда:
+# ни в интернет, ни к Kubernetes API, ни к другим namespace (защита от эксфильтрации и pivot).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: notes-api-egress
+  namespace: notes
+spec:
+  endpointSelector:
+    matchLabels:
+      app: notes-api
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - { port: "53", protocol: UDP }
+            - { port: "53", protocol: TCP }
+    - toEndpoints:
+        - matchLabels:
+            app: postgres
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }
+---
+# --- 3. Postgres: принимает подключения только от API ---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: postgres-ingress
+  namespace: notes
+spec:
+  endpointSelector:
+    matchLabels:
+      app: postgres
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app: notes-api
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }
+---
+# --- 4. Вход к API: только от клиента и только разрешённые HTTP-запросы (L7) ---
+# Клиент — поды с меткой role=notes-client в namespace client.
+# L7-правило обрабатывает Envoy внутри Cilium: запрос, не подходящий ни под одну строку,
+# получает ответ 403 от прокси и до приложения не доходит.
+# Пути — регулярные выражения, совпадение по всей строке пути.
+# Закрыто всё остальное: /admin, /docs, /openapi.json, /redoc, /logout, любые другие методы.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: notes-api-ingress
+  namespace: notes
+spec:
+  endpointSelector:
+    matchLabels:
+      app: notes-api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: client
+            role: notes-client
+      toPorts:
+        - ports:
+            - { port: "8000", protocol: TCP }
+          rules:
+            http:
+              - { method: POST, path: "/register" }
+              - { method: POST, path: "/login" }
+              - { method: GET, path: "/notes" }
+              - { method: POST, path: "/notes" }
+              - { method: GET, path: "/notes/[0-9]+" }
+              - { method: PUT, path: "/notes/[0-9]+" }
+              - { method: DELETE, path: "/notes/[0-9]+" }
+    # Проверки kubelet (readiness/liveness) приходят с самого узла.
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - { port: "8000", protocol: TCP }

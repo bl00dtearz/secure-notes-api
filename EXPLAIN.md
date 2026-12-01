@@ -184,3 +184,68 @@ docker compose exec db psql -U notes_owner -d notes \
 | SBOM (CycloneDX) | При новой CVE нельзя быстро понять, затронут ли релиз | NIST SSDF PS.3; Executive Order 14028 |
 | Ruleset `main` | Мерж в обход проверок, force push, переписывание истории | CICD-SEC-1 Insufficient Flow Control Mechanisms |
 | Ruleset тегов `v*` | Перевешивание релизного тега на другой коммит | CICD-SEC-1; MITRE ATT&CK T1195 |
+
+---
+
+## Шаг 5. Kubernetes: kind + Cilium, PSS restricted, hardened workloads, сетевые политики L3–L7
+
+### Что сделано
+
+- **Кластер** ([k8s/kind-config.yaml](k8s/kind-config.yaml)): kind (control-plane + worker) без стандартного CNI,
+  вместо него Cilium 1.20.5 ([k8s/cilium-values.yaml](k8s/cilium-values.yaml)). Стандартный CNI kind
+  не применяет NetworkPolicy, а Cilium применяет политики и на L3/L4, и на L7 (HTTP).
+- **Namespace `notes`** ([k8s/namespace.yaml](k8s/namespace.yaml)) с Pod Security Standards
+  `restricted` в режимах enforce, audit и warn: API-сервер не создаст под с root, privileged, hostPath
+  и прочим.
+- **Workloads** ([k8s/app.yaml](k8s/app.yaml), [k8s/postgres.yaml](k8s/postgres.yaml)):
+  `runAsNonRoot`, фиксированный UID, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`,
+  `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`, requests и limits. Запись возможна
+  только в явные `emptyDir`. Postgres тоже работает без root (UID 70).
+- **Идентичность и RBAC:** свой ServiceAccount `notes-api` с `automountServiceAccountToken: false`.
+  Role даёт ровно одно право: `get` на ConfigMap `notes-api-config` по `resourceNames`.
+- **Секреты** создаются скриптом развёртывания со случайными значениями и нигде не печатаются.
+  Несекретная конфигурация лежит в ConfigMap.
+- **Сетевые политики** ([k8s/network-policies.yaml](k8s/network-policies.yaml)), модель default-deny:
+
+| Откуда → куда | Разрешено |
+|---|---|
+| `client` (`role=notes-client`) → API :8000 | только `POST /register`, `POST /login`, `GET/POST /notes`, `GET/PUT/DELETE /notes/<id>` (L7) |
+| узел (kubelet) → API :8000 | readiness и liveness probes |
+| API → kube-dns :53 | DNS |
+| API → Postgres :5432 | подключение к БД |
+| всё остальное | запрещено (в том числе `/admin`, `/docs`, `/openapi.json`, выход в интернет, доступ к Postgres извне) |
+
+  Allowlist L7 составлен по фактическим потребностям клиента. `/admin` закрыт на уровне сети
+  как второй слой поверх проверки роли в приложении. `/docs` и `/openapi.json` закрыты, чтобы не раскрывать схему API.
+- **Проверка политик в CI** ([scripts/k8s-demo.sh](scripts/k8s-demo.sh), workflow [k8s](.github/workflows/k8s.yml)):
+  кластер поднимается на каждый PR, и curl-запросы из подов сравниваются с ожидаемым результатом.
+
+| Проверка | Ожидание | Результат |
+|---|---|---|
+| client → `GET /notes` без токена | 401 от приложения (трафик пропущен) | ✅ |
+| client → `POST /register`, `GET /notes` с токеном | 201, 200 (цепочка client → API → Postgres работает) | ✅ |
+| client → `GET /admin` (с токеном и без) | 403 от Envoy с телом `Access denied`, до приложения запрос не доходит | ✅ |
+| client → `GET /docs`, `PATCH /notes/1` | 403 от Envoy | ✅ |
+| intruder (другой namespace, без метки) → API | таймаут: пакеты отбрасываются | ✅ |
+| API → `1.1.1.1:443` | соединение не устанавливается | ✅ |
+| client → Postgres :5432 | соединение не устанавливается | ✅ |
+
+- **`trivy config k8s/`** — отдельный job `trivy-k8s`, падает на CRITICAL/HIGH в манифестах.
+- **kube-bench** (CIS Kubernetes Benchmark): 69 PASS / 12 FAIL / 14 WARN, разбор каждого FAIL —
+  в [docs/kube-bench.md](docs/kube-bench.md).
+- **semgrep** нашёл в Job kube-bench контейнер без `allowPrivilegeEscalation: false`. Исправлено.
+
+### Какие угрозы закрывает
+
+| Мера | Угроза | Ссылка |
+|---|---|---|
+| Default-deny + allowlist между подами | Lateral movement из скомпрометированного пода к другим сервисам | MITRE ATT&CK T1021; CIS Kubernetes 5.3.2 |
+| Egress только DNS + Postgres | Эксфильтрация данных, загрузка инструментов, reverse shell | T1041 Exfiltration Over C2 Channel, T1105 |
+| L7-allowlist, `/admin` закрыт сетью | Доступ к админским функциям и скрытым эндпоинтам снаружи | OWASP API5:2023 BFLA, API9:2023 Improper Inventory Management |
+| PSS restricted | Запуск привилегированных подов, hostPath, hostNetwork | CIS Kubernetes 5.2.x; T1611 Escape to Host |
+| non-root, drop ALL, no privilege escalation, seccomp | Повышение привилегий в контейнере и побег на узел | T1068, T1611; CIS Kubernetes 5.2.5–5.2.9 |
+| `readOnlyRootFilesystem` | Закрепление и подмена кода в контейнере | T1505 |
+| Без токена ServiceAccount, минимальная Role | Использование токена пода для атаки на Kubernetes API | T1528 Steal Application Access Token; CIS Kubernetes 5.1.5, 5.1.6 |
+| requests/limits | Исчерпание ресурсов узла одним подом | T1499 Endpoint Denial of Service |
+| Проверка SHA256 бинарника kind | Подмена инструмента при скачивании | T1195.002 |
+| kube-bench | Незамеченные ошибки конфигурации control plane и узлов | CIS Kubernetes Benchmark |

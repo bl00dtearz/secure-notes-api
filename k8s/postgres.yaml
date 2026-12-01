@@ -1,0 +1,99 @@
+# Postgres внутри кластера. Пароли — из Secret notes-db (создаётся скриптом, в git его нет).
+# Скрипт первичной настройки и миграции — те же файлы, что и в docker compose (ConfigMap из db/).
+# Данные в emptyDir: живут, пока жив под. Для демонстрации достаточно; в проде — PVC или managed БД.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: notes
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: notes
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # два экземпляра на одних данных одновременно — нельзя
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # Postgres не обращается к Kubernetes API: токен ServiceAccount не нужен.
+      automountServiceAccountToken: false
+      securityContext:
+        # Пользователь postgres в alpine-образе — UID 70. Без root: так требует PSS restricted.
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70  # emptyDir-тома получают группу 70 и доступны на запись
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: notes
+            - name: POSTGRES_USER
+              value: postgres
+            # Подпапка тома: entrypoint создаст её сам с владельцем 70 и правами 0700,
+            # иначе initdb откажется работать с каталогом, принадлежащим root.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: MIGRATIONS_DIR
+              value: /migrations
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: notes-db, key: superuser-password }
+            - name: NOTES_OWNER_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: notes-db, key: owner-password }
+            - name: NOTES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: notes-db, key: app-password }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true  # писать можно только в явно смонтированные тома ниже
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres", "-d", "notes"]
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: run, mountPath: /var/run/postgresql }  # unix-сокет
+            - { name: tmp, mountPath: /tmp }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true }
+            - { name: migrations, mountPath: /migrations, readOnly: true }
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: init
+          configMap:
+            name: notes-db-init
+            defaultMode: 0555
+        - name: migrations
+          configMap:
+            name: notes-db-migrations

@@ -1,0 +1,136 @@
+# API заметок: ServiceAccount, RBAC, конфигурация, Deployment, Service.
+
+# --- ServiceAccount ---
+# Свой SA вместо default: права приложения не смешиваются с правами других подов namespace.
+# automountServiceAccountToken: false — токен для Kubernetes API в под не монтируется.
+# Приложение к API не обращается; без токена атакующий с RCE не сможет даже попытаться
+# использовать права SA (MITRE ATT&CK T1528 Steal Application Access Token).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: notes-api
+  namespace: notes
+automountServiceAccountToken: false
+---
+# --- RBAC: минимальная роль ---
+# Единственное право — прочитать СВОЙ ConfigMap по имени (resourceNames).
+# Ни list, ни watch, ни Secrets, ни других объектов. Role (не ClusterRole) — только этот namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: notes-api
+  namespace: notes
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["notes-api-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: notes-api
+  namespace: notes
+subjects:
+  - kind: ServiceAccount
+    name: notes-api
+    namespace: notes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: notes-api
+---
+# Несекретная конфигурация. Секреты (пароль БД, JWT_SECRET) — в Secret notes-app.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes-api-config
+  namespace: notes
+data:
+  DB_HOST: postgres
+  DB_NAME: notes
+  DB_USER: notes_app
+  JWT_ISSUER: secure-notes-api
+  JWT_AUDIENCE: secure-notes-clients
+  JWT_TTL_MINUTES: "15"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api
+  namespace: notes
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notes-api
+  template:
+    metadata:
+      labels:
+        app: notes-api
+    spec:
+      serviceAccountName: notes-api
+      automountServiceAccountToken: false
+      # --- Уровень пода ---
+      securityContext:
+        runAsNonRoot: true   # kubelet откажется запускать контейнер, если он стартует как UID 0
+        runAsUser: 10001     # тот же UID, что USER в Dockerfile
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault  # фильтр системных вызовов: опасные syscalls (mount, kexec...) запрещены
+      containers:
+        - name: api
+          image: ghcr.io/bl00dtearz/secure-notes-api:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: notes-api-config
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: notes-app, key: db-password }
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef: { name: notes-app, key: jwt-secret }
+          # --- Уровень контейнера ---
+          securityContext:
+            allowPrivilegeEscalation: false  # setuid-бинарники не дают прав больше, чем у процесса
+            readOnlyRootFilesystem: true     # нельзя записать бэкдор или изменить код
+            capabilities:
+              drop: ["ALL"]                  # никаких Linux capabilities (NET_RAW, CHOWN, SETUID...)
+          # readiness: под получает трафик, только когда БД доступна (/health делает SELECT 1).
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 5
+          # liveness: процесс жив и слушает порт. Не зависит от БД, чтобы сбой БД
+          # не приводил к бесконечным перезапускам приложения.
+          livenessProbe:
+            tcpSocket: { port: 8000 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          # Лимиты: один под не может забрать все ресурсы узла (защита от DoS соседей).
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # Единственное место для записи — /tmp в памяти с ограничением размера.
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api
+  namespace: notes
+spec:
+  selector:
+    app: notes-api
+  ports:
+    - port: 8000
+      targetPort: 8000

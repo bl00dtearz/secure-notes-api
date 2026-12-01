@@ -1,0 +1,11 @@
+# Локальный кластер kind: 1 control-plane + 1 worker.
+# disableDefaultCNI: стандартный CNI kind (kindnet) не поддерживает NetworkPolicy.
+# Вместо него ставим Cilium (eBPF): он умеет и L3/L4-политики, и L7 (HTTP метод/путь).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: notes
+networking:
+  disableDefaultCNI: true
+nodes:
+  - role: control-plane
+  - role: worker
