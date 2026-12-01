@@ -1,5 +1,10 @@
-# Базовый CI: линтер + тесты против настоящего Postgres.
-# В шаге 4 сюда добавятся сканеры безопасности (gitleaks, semgrep, trivy).
+# CI на каждый pull request и push в main.
+# Каждый job — отдельная проверка (отдельный required check в защите ветки main):
+#   test      — ruff + pytest против настоящего Postgres;
+#   gitleaks  — секреты во всей истории git;
+#   semgrep   — SAST: уязвимые паттерны в коде (p/python, p/owasp-top-ten);
+#   trivy-fs  — уязвимые зависимости (requirements.txt) и ошибки конфигурации (Dockerfile).
+# Сборка образа и его сканирование — в workflow image.yml.
 name: ci
 
 on:
@@ -11,6 +16,12 @@ on:
 # Если какой-то шаг (или скомпрометированный action) попробует что-то записать в репозиторий, ему откажут.
 permissions:
   contents: read
+
+# Версии сканеров закреплены: обновление инструмента не меняет результаты незаметно.
+env:
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  SEMGREP_IMAGE: semgrep/semgrep:1.187.0
+  TRIVY_IMAGE: aquasec/trivy:0.76.2
 
 jobs:
   test:
@@ -48,11 +59,11 @@ jobs:
           --health-retries 10
 
     steps:
-      # Новые мажорные версии работают на Node.js 24 (Node 20 в Actions устарел).
-      # В шаге 4 закрепим actions по SHA-коммиту вместо тега (защита от подмены тега).
-      - uses: actions/checkout@v5
+      # Actions закреплены по SHA коммита, а не по тегу: тег можно перевесить на другой
+      # (вредоносный) коммит, SHA — нельзя. Комментарий с версией — для людей и Dependabot.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
 
@@ -62,9 +73,61 @@ jobs:
       - name: Ruff (lint + security rules)
         run: ruff check .
 
-      # Тот же скрипт, что выполняется в docker compose: роли, права, миграция
-      - name: Init database (roles + migration)
+      # Тот же скрипт, что выполняется в docker compose: роли, права, миграции
+      - name: Init database (roles + migrations)
         run: bash db/init/01-init.sh
 
       - name: Pytest
         run: pytest -v
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # вся история: секрет, удалённый в следующем коммите, всё равно утёк
+
+      # --redact: найденные значения не печатаются в лог CI (лог видят все, у кого есть доступ).
+      # Исключения (false positive) — в .gitleaksignore по fingerprint, см. README.
+      # Каждая находка дублируется в аннотацию ::error с fingerprint — её видно прямо в PR.
+      - name: Scan git history for secrets
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
+            git /repo --redact --no-banner \
+            --report-format json --report-path /repo/gitleaks-report.json || status=$?
+          jq -r '.[] | "::error file=\(.File),line=\(.StartLine),title=gitleaks \(.RuleID)::fingerprint \(.Fingerprint)"' \
+            gitleaks-report.json
+          exit "${status:-0}"
+
+  semgrep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # --error: job падает, если есть находки. --metrics off: не отправляем телеметрию.
+      - name: SAST (p/python, p/owasp-top-ten)
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/python --config p/owasp-top-ten \
+            --error --metrics off --json --output semgrep-report.json || status=$?
+          jq -r '.results[] | "::error file=\(.path),line=\(.start.line),title=\(.check_id)::\(.extra.message | gsub("\n"; " "))"' \
+            semgrep-report.json
+          exit "${status:-0}"
+
+  trivy-fs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # vuln — известные CVE в зависимостях (requirements.txt);
+      # misconfig — ошибки конфигурации (Dockerfile: root, ADD вместо COPY и т.д.).
+      # Блокируем только CRITICAL/HIGH, у которых есть исправление (--ignore-unfixed):
+      # на уязвимость без патча разработчик повлиять не может, и CI был бы красным всегда.
+      - name: Dependencies and Dockerfile
+        run: |
+          docker run --rm -v "$PWD:/src" -v trivy-cache:/root/.cache "$TRIVY_IMAGE" \
+            fs /src --quiet --scanners vuln,misconfig \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            --format json > trivy-fs.json || status=$?
+          bash scripts/trivy-annotate.sh trivy-fs.json
+          exit "${status:-0}"
