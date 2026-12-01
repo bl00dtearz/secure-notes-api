@@ -1,0 +1,15 @@
+# Секреты: настоящие значения живут только в .env на машине, в git попадает лишь .env.example
+.env
+.env.*
+!.env.example
+
+# Python: кэш и виртуальное окружение не нужны в репозитории
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.vscode/
+.idea/

@@ -1,0 +1,7 @@
+# Скрипты и SQL всегда с LF: иначе на Windows git превратит переводы строк в CRLF,
+# и bash внутри Linux-контейнера упадёт с ошибкой "$'\r': command not found"
+*.sh   text eol=lf
+*.sql  text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf
