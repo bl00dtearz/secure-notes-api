@@ -1,0 +1,40 @@
+# Сборка Docker-образа и сравнение с образом из целевой ветки PR:
+# видно, как изменение влияет на размер, пользователя и число уязвимостей.
+# Порог «падать на CRITICAL/HIGH» добавится в шаге 4.
+name: image
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # нужна целевая ветка, чтобы собрать образ «до»
+
+      - name: Build image from this PR
+        run: docker build -t notes-api:pr .
+
+      # Имя ветки передаём через env, а не подставляем ${{ }} прямо в скрипт:
+      # так значение не может стать частью shell-команды (защита от script injection в Actions).
+      - name: Build image from target branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add /tmp/base "origin/$BASE_REF"
+          docker build -t notes-api:base /tmp/base
+
+      - name: Compare images (size, user, trivy)
+        run: |
+          bash scripts/image-report.sh notes-api:base notes-api:pr | tee report.md
+          {
+            echo "## Docker image: target branch vs PR"
+            cat report.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Каждую строку таблицы дублируем в аннотацию: её видно прямо на странице PR.
+          grep '`notes-api' report.md | while read -r line; do echo "::notice title=image::$line"; done
