@@ -1,0 +1,10 @@
+# Настройки Helm-чарта Cilium для kind.
+# ipam.mode=kubernetes — адреса подов выдаёт Kubernetes (podCIDR узла), как требует kind.
+# image.pullPolicy=IfNotPresent — не скачивать образы повторно.
+# operator.replicas=1 — в маленьком кластере второй оператор не нужен.
+ipam:
+  mode: kubernetes
+image:
+  pullPolicy: IfNotPresent
+operator:
+  replicas: 1

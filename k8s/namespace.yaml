@@ -1,0 +1,14 @@
+# Namespace приложения с Pod Security Standards уровня restricted.
+# enforce — под, нарушающий restricted (root, privileged, hostPath, лишние capabilities...),
+#           API-сервер просто не создаст;
+# audit   — нарушение запишется в audit-лог кластера;
+# warn    — kubectl покажет предупреждение при apply.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: notes
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
